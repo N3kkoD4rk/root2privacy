@@ -172,9 +172,33 @@ else
   ui_print " "
   ui_print "--- Step 3 of 3: grace period ---"
   ui_print "  After you leave an app, how long before it locks?"
-  ui_print "    [ VOL+ = 5 minutes ]   [ VOL- = 1 minute ]"
-  wait_key 10
-  if [ $? -eq 1 ]; then CFG_TIMEOUT=60; else CFG_TIMEOUT=300; fi
+  ui_print "    [ VOL+ = next option ]   [ VOL- = choose this one ]"
+  ui_print "    (no answer = 5 minutes; custom values later in"
+  ui_print "     the setup menu: root2privacy setup)"
+  GRACE_OPTS="0 60 300 600 1800 3600"
+  GRACE_LBL_0="IMMEDIATELY (locks the moment you leave the app)"
+  GRACE_LBL_60="1 minute"
+  GRACE_LBL_300="5 minutes"
+  GRACE_LBL_600="10 minutes"
+  GRACE_LBL_1800="30 minutes"
+  GRACE_LBL_3600="60 minutes"
+  CFG_TIMEOUT=300
+  gi=3
+  while true; do
+    gval=$(echo $GRACE_OPTS | cut -d' ' -f$gi)
+    eval "glbl=\$GRACE_LBL_$gval"
+    ui_print "  Grace period: [ $glbl ]"
+    wait_key 10
+    rc=$?
+    if [ $rc -eq 0 ]; then
+      gi=$((gi+1)); [ $gi -gt 6 ] && gi=1
+    elif [ $rc -eq 1 ]; then
+      CFG_TIMEOUT=$gval; break
+    else
+      CFG_TIMEOUT=$gval; break
+    fi
+  done
+  ui_print "  Grace period set: $CFG_TIMEOUT seconds."
 
   write_config
   ui_print " "

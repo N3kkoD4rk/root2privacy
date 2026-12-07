@@ -289,7 +289,7 @@ done
 [ "$BLOCK_CAMERA" = "1" ] && block_camera
 [ "$BLOCK_MIC" = "1" ] && block_mic
 [ "$BLOCK_LOCATION" = "1" ] && block_location
-log "STARTED v2 timeout=${TIMEOUT}s poll=${POLL}s scope=$SCOPE enabled:${ENABLED:-none} dialer=$DIALER"
+log "STARTED v2.1 timeout=${TIMEOUT}s poll=${POLL}s scope=$SCOPE enabled:${ENABLED:-none} dialer=$DIALER"
 
 while true; do
   NOW=$(date +%s)

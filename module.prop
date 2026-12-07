@@ -1,6 +1,6 @@
 id=root2privacy
 name=Root2Privacy - the Bunker for Your Sensors and Permissions
-version=2.0
-versionCode=2
+version=2.1
+versionCode=3
 author=Yohander
 description=Interactive bunker: you choose what gets blocked (camera, microphone, GPS/location, internet per app, body sensors, notifications, storage, contacts, calendar, SMS, phone, Bluetooth) and which apps it applies to. Defaults: camera + microphone, all apps. Blocks hold at up to three layers (permissions, system toggles, SELinux kernel deny on the camera HAL) and open only while you use the app; after the grace period everything locks again. Install asks with the volume keys; change anything later with: root2privacy setup

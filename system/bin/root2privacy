@@ -61,17 +61,43 @@ setup_main() {
     case "$choice" in
       1) setup_categories ;;
       2) setup_apps ;;
-      3)
-        printf " Grace period in seconds (e.g. 300): "
-        read -r t
-        case "$t" in ''|*[!0-9]*) echo " Not a number - unchanged." ;;
-          *) cfg_set TIMEOUT "$t"; echo " Grace period set to ${t}s (applies on save)." ;;
-        esac ;;
+      3) setup_grace ;;
       4) daemon_restart; return 0 ;;
       0) echo " Done. Run 'root2privacy setup' again any time."; return 0 ;;
       *) echo " ?" ;;
     esac
   done
+}
+
+setup_grace() {
+  echo ""
+  echo " Grace period - how long after you leave an app before it locks:"
+  echo "  1) Immediately (0s - locks the moment you leave)"
+  echo "  2) 1 minute"
+  echo "  3) 5 minutes"
+  echo "  4) 10 minutes"
+  echo "  5) 30 minutes"
+  echo "  6) 60 minutes"
+  echo "  7) Custom (type any number of seconds)"
+  echo "  0) Back"
+  printf " Choose: "
+  read -r g || return 0
+  case "$g" in
+    1) cfg_set TIMEOUT 0; echo " Grace period: immediately." ;;
+    2) cfg_set TIMEOUT 60; echo " Grace period: 1 minute." ;;
+    3) cfg_set TIMEOUT 300; echo " Grace period: 5 minutes." ;;
+    4) cfg_set TIMEOUT 600; echo " Grace period: 10 minutes." ;;
+    5) cfg_set TIMEOUT 1800; echo " Grace period: 30 minutes." ;;
+    6) cfg_set TIMEOUT 3600; echo " Grace period: 60 minutes." ;;
+    7)
+      printf " Seconds: "
+      read -r t
+      case "$t" in ''|*[!0-9]*) echo " Not a number - unchanged." ;;
+        *) cfg_set TIMEOUT "$t"; echo " Grace period set to ${t}s." ;;
+      esac ;;
+    *) echo " Unchanged." ;;
+  esac
+  echo " (Applies when you save and restart the daemon.)"
 }
 
 setup_categories() {

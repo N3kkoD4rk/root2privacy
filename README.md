@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3kkoD4rk/root2privacy/releases"><img src="https://img.shields.io/badge/release-v2.0-2ea44f" alt="Release v2.0"></a>
+  <a href="https://github.com/N3kkoD4rk/root2privacy/releases"><img src="https://img.shields.io/badge/release-v2.1-2ea44f" alt="Release v2.1"></a>
   <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&logoColor=white" alt="Android 12+">
   <img src="https://img.shields.io/badge/root-KernelSU%20%7C%20Magisk-blueviolet" alt="KernelSU | Magisk">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow" alt="MIT License"></a>
@@ -29,7 +29,7 @@ Flash the zip and the installer talks to you with the **volume keys** — profes
 
 - **Step 1 — What should the bunker block?** Camera, microphone, GPS/location, internet, body sensors, notifications, storage, contacts, calendar, SMS, phone, Bluetooth. VOL+ = yes, VOL- = no, per item.
 - **Step 2 — Which apps?** All of them, or pick: the installer **scans your installed apps** and offers only the ones that actually use the protections you picked; you add each one to the bunker with VOL+.
-- **Step 3 — Grace period.** 5 minutes or 1 minute after leaving an app before it locks again.
+- **Step 3 — Grace period.** Immediately on exit, 1, 5, 10, 30 or 60 minutes — VOL+ cycles the options, VOL- picks. Any custom value can be set later in `root2privacy setup`.
 
 Nobody answers? The quick defaults apply: **camera + microphone, all apps**.
 
@@ -73,7 +73,8 @@ Everything runs on the same lifecycle: a protection opens only while an in-scope
 `/data/adb/root2privacy/config` (written by the installer wizard or `root2privacy setup`):
 
 ```ini
-TIMEOUT=300            # grace period, seconds
+TIMEOUT=300            # grace period in seconds: 0 = lock immediately on exit,
+                       # or 60 / 300 / 600 / 1800 / 3600, or any custom value
 POLL=15                # daemon check interval, seconds
 EXCLUDE=               # extra packages that are never touched
 BLOCK_CAMERA=1         # 1 = on, 0 = off, per protection:
