@@ -10,13 +10,13 @@
 </p>
 
 <p align="center">
-  <b>🏰 The bunker for your sensors and permissions.</b><br>
+  <b>The bunker for your sensors and permissions.</b><br>
   You choose what gets blocked and which apps it applies to. Everything you pick stays<br>
   blocked until <i>you</i> open an app that needs it — and locks again after you leave.
 </p>
 
 <p align="center">
-  🚫 <b>grant revoked</b> &nbsp;→&nbsp; 📱 <b>you open the app</b> &nbsp;→&nbsp; ✅ <b>system asks you</b> &nbsp;→&nbsp; 🔓 <b>works while you use it</b> &nbsp;→&nbsp; 🚪 <b>you leave</b> &nbsp;→&nbsp; 🔒 <b>locked again</b>
+  <b>grant revoked</b> → <b>you open the app</b> → <b>the system asks you</b> → <b>works while you use it</b> → <b>you leave</b> → 🔒 <b>locked again</b>
 </p>
 
 ---
@@ -26,7 +26,7 @@
 Android's permission system has a hole: once you grant camera, mic, location or anything else to an app, the grant stays forever, and any app holding it can reach the sensor from the background. Root2Privacy flips the default.
 
 <p align="center">
-  <b>🚫 No grant. &nbsp; 📷 No sensor. &nbsp; 🌐 No network.</b><br>
+  <b>No grant. No sensor. No network.</b><br>
   Unless you are actively using the app, right now.
 </p>
 
@@ -42,24 +42,24 @@ Android's permission system has a hole: once you grant camera, mic, location or 
 | **2️⃣ · System sensor privacy** | Android's own sensor-privacy toggles are switched ON for camera and microphone whenever no app is using them. This gate lives in the system, so apps cannot bypass it. |
 | **3️⃣ · Kernel (camera)** | A live SELinux deny on the camera HAL (`hal_camera_default` → `video_device`): after the idle delay, the provider restarts under the deny and cannot open a camera device at all. |
 
-A layer opens automatically when an app that declares the sensor comes to the foreground, and closes again when you leave it (after your chosen grace period). 🎤 The microphone also opens automatically while a phone call is in progress, and 📞 the dialer / in-call UI / SystemUI are never revoked.
+A layer opens automatically when an app that declares the sensor comes to the foreground, and closes again when you leave it (after your chosen grace period). The microphone also opens automatically while a phone call is in progress, and the dialer / in-call UI / SystemUI are never revoked.
 
 ## 🎮 Interactive install
 
 Flash the zip and the installer talks to you with the **volume keys** — professional, no keyboard needed:
 
-- **🎛️ Step 1 — What should the bunker block?** Camera, microphone, GPS/location, internet, body sensors, notifications, storage, contacts, calendar, SMS, phone, Bluetooth. VOL+ = yes, VOL- = no, per item.
-- **📦 Step 2 — Which apps?** All of them, or pick: the installer **scans your installed apps** and offers only the ones that actually use the protections you picked; you add each one to the bunker with VOL+.
-- **⏱️ Step 3 — Grace period.** Immediately on exit, 1, 5, 10, 30 or 60 minutes — VOL+ cycles the options, VOL- picks. Any custom value can be set later in `root2privacy setup`.
+- **Step 1 — What should the bunker block?** Camera, microphone, GPS/location, internet, body sensors, notifications, storage, contacts, calendar, SMS, phone, Bluetooth. VOL+ = yes, VOL- = no, per item.
+- **Step 2 — Which apps?** All of them, or pick: the installer **scans your installed apps** and offers only the ones that actually use the protections you picked; you add each one to the bunker with VOL+.
+- **Step 3 — Grace period.** Immediately on exit, 1, 5, 10, 30 or 60 minutes — VOL+ cycles the options, VOL- picks. Any custom value can be set later in `root2privacy setup`.
 
-😴 Nobody answers? The quick defaults apply: **camera + microphone, all apps**.
+Nobody answers? The quick defaults apply: **camera + microphone, all apps**.
 
 Change your mind later, any time, from a root shell:
 
 ```sh
-root2privacy setup    # 🧭 menus: protections, app scope, grace period
-root2privacy status   # 📊 config, layer states, daemon, log
-root2privacy now      # 🔒 lock every protected app that is not in use, right now
+root2privacy setup    # menus: protections, app scope, grace period
+root2privacy status   # config, layer states, daemon, log
+root2privacy now      # lock every protected app that is not in use, right now
 ```
 
 ## 🧰 What you can block
@@ -81,21 +81,21 @@ root2privacy now      # 🔒 lock every protected app that is not in use, right 
 
 Everything runs on the same lifecycle: a protection opens only while an in-scope app that declares it is in the foreground (or within the grace period after you left it), then closes again and the grant is revoked — with the user-set flags cleared, so the normal system permission prompt reappears next time, exactly like a fresh install.
 
-> 🎤 **Why the mic has no kernel layer:** the audio HAL path is shared with voice-call audio. An SELinux deny there could leave you with a phone that cannot hear you on calls. Layers 1+2 are enforced by the system itself and are not bypassable by apps, so the mic stays covered without risking your calls.
+> **Why the mic has no kernel layer:** the audio HAL path is shared with voice-call audio. An SELinux deny there could leave you with a phone that cannot hear you on calls. Layers 1+2 are enforced by the system itself and are not bypassable by apps, so the mic stays covered without risking your calls.
 
-> 📷 **Why the camera's kernel layer is deferred 60 s (`KERNEL_DELAY`):** some camera apps (Samsung's, for one) enumerate the hardware while they start and crash if the camera provider is mid-restart at that moment. So leaving a camera app closes the permission and sensor-privacy layers instantly — every app is locked out immediately, because cameraserver enforces both — while the provider stays alive for crash-free reopening. After 60 s with no camera use, the SELinux deny lands and the provider restarts under it: at rest, the full three layers are engaged. Set `KERNEL_DELAY=0` if you want the kernel deny instantly anyway.
+> **Why the camera's kernel layer is deferred 60 s (`KERNEL_DELAY`):** some camera apps (Samsung's, for one) enumerate the hardware while they start and crash if the camera provider is mid-restart at that moment. So leaving a camera app closes the permission and sensor-privacy layers instantly — every app is locked out immediately, because cameraserver enforces both — while the provider stays alive for crash-free reopening. After 60 s with no camera use, the SELinux deny lands and the provider restarts under it: at rest, the full three layers are engaged. Set `KERNEL_DELAY=0` if you want the kernel deny instantly anyway.
 
 ## 📋 Requirements
 
-- 🤖 **Android 12 (API 31) or newer** — the sensor-privacy layer does not exist below that.
-- 🔑 **Root with KernelSU or Magisk** — the kernel layer uses `ksud sepolicy patch` or `magiskpolicy --live`, whichever is present.
-- 🧬 The kernel layer relies on the standard AOSP SELinux names (`hal_camera_default`, `video_device`) that the vast majority of vendors ship. The camera-provider service name is **discovered at runtime** instead of being hard-coded to one brand.
+- **Android 12 (API 31) or newer** — the sensor-privacy layer does not exist below that.
+- **Root with KernelSU or Magisk** — the kernel layer uses `ksud sepolicy patch` or `magiskpolicy --live`, whichever is present.
+- The kernel layer relies on the standard AOSP SELinux names (`hal_camera_default`, `video_device`) that the vast majority of vendors ship. The camera-provider service name is **discovered at runtime** instead of being hard-coded to one brand.
 
 ## ⬇️ Install
 
-1. 📥 Download `Root2Privacy-v2.3.zip` from the [latest release](https://github.com/N3kkoD4rk/root2privacy/releases/latest).
-2. ⚡ Flash it in KernelSU or Magisk.
-3. 🔄 Reboot. The daemon starts on boot and immediately puts the chosen protections into the blocked state.
+1. Download `Root2Privacy-v2.3.zip` from the [latest release](https://github.com/N3kkoD4rk/root2privacy/releases/latest).
+2. Flash it in KernelSU or Magisk.
+3. Reboot. The daemon starts on boot and immediately puts the chosen protections into the blocked state.
 
 ## ⚙️ Configuration
 
@@ -115,13 +115,13 @@ SCOPE=all              # all | list
 BUNKER_APPS=           # package list, used when SCOPE=list
 ```
 
-🛡️ The dialer, the in-call UI, SystemUI, the permission controller and your root manager are always excluded, no matter what. Config is read when the daemon starts; `root2privacy setup` restarts it for you.
+The dialer, the in-call UI, SystemUI, the permission controller and your root manager are always excluded, no matter what. Config is read when the daemon starts; `root2privacy setup` restarts it for you.
 
 ## ✅ Tested on
 
-- ✅ **Samsung Galaxy S25 Ultra (SM-S938B)** · Android 15 · KernelSU — full cycle verified live: blocked at idle (camera provider holding **zero** video devices), permission prompt on app entry, layers open while the app is in use, revoked and re-blocked after leaving, camera app crash-free across repeated launches.
+- **Samsung Galaxy S25 Ultra (SM-S938B)** · Android 15 · KernelSU — full cycle verified live: blocked at idle (camera provider holding **zero** video devices), permission prompt on app entry, layers open while the app is in use, revoked and re-blocked after leaving, camera app crash-free across repeated launches.
 
-Other devices are supported by design (dynamic provider discovery, dual root-solution support), but as with anything that touches SELinux policy, watch the log (`root2privacy status`) after your first install. 👀
+Other devices are supported by design (dynamic provider discovery, dual root-solution support), but as with anything that touches SELinux policy, watch the log (`root2privacy status`) after your first install.
 
 ## 📜 License
 
