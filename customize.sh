@@ -8,25 +8,36 @@
 BASE=/data/adb/root2privacy
 KEYF=/tmp/r2p-key.$$
 
+drain_keys() { # swallow stale events (release / repeats of the last press)
+  getevent -ql > /dev/null 2>&1 &
+  dp=$!
+  sleep 0.4 2>/dev/null || sleep 1
+  kill $dp 2>/dev/null
+  wait $dp 2>/dev/null
+}
+
 wait_key() { # $1 = seconds to wait; returns 0=VOL+ 1=VOL- 2=timeout
   rm -f "$KEYF"
   command -v getevent >/dev/null 2>&1 || return 2
-  getevent -qlc 1 > "$KEYF" 2>/dev/null &
+  drain_keys
+  getevent -ql > "$KEYF" 2>/dev/null &
   pid=$!
   n=0
   limit=$(( $1 * 10 ))
+  rc=2
   while [ $n -lt $limit ]; do
-    [ -s "$KEYF" ] && break
+    # only a real press (DOWN) counts - the release (UP) of the same
+    # press must never answer the next question
+    if grep -q 'KEY_VOLUMEUP.*DOWN' "$KEYF" 2>/dev/null; then rc=0; break; fi
+    if grep -q 'KEY_VOLUMEDOWN.*DOWN' "$KEYF" 2>/dev/null; then rc=1; break; fi
     kill -0 $pid 2>/dev/null || break
     sleep 0.1 2>/dev/null || sleep 1
     n=$((n+1))
   done
   kill $pid 2>/dev/null
   wait $pid 2>/dev/null
-  [ -s "$KEYF" ] || return 2
-  grep -q KEY_VOLUMEUP "$KEYF" && return 0
-  grep -q KEY_VOLUMEDOWN "$KEYF" && return 1
-  return 2
+  [ $rc -ne 2 ] && drain_keys
+  return $rc
 }
 
 ANS=0
@@ -35,7 +46,7 @@ ask() { # $1 = question, $2 = default (1/0), $3 = seconds (optional)
   ui_print " "
   ui_print "  $1"
   ui_print "    [ VOL+ = Yes ]   [ VOL- = No ]   (no answer = $def)"
-  wait_key "${3:-10}"
+  wait_key "${3:-30}"
   rc=$?
   if [ $rc -eq 0 ]; then ANS=1; elif [ $rc -eq 1 ]; then ANS=0; else ANS=$2; fi
 }
@@ -165,7 +176,7 @@ else
       i=0
       for pkg in $CANDIDATES; do
         i=$((i+1))
-        ask "[$i/$total] Add to the bunker: $pkg ?" 0 6
+        ask "[$i/$total] Add to the bunker: $pkg ?" 0 20
         [ "$ANS" = "1" ] && CFG_APPS="$CFG_APPS $pkg"
       done
       CFG_APPS=$(echo $CFG_APPS)
@@ -192,7 +203,7 @@ else
     gval=$(echo $GRACE_OPTS | cut -d' ' -f$gi)
     eval "glbl=\$GRACE_LBL_$gval"
     ui_print "  Grace period: [ $glbl ]"
-    wait_key 10
+    wait_key 30
     rc=$?
     if [ $rc -eq 0 ]; then
       gi=$((gi+1)); [ $gi -gt 6 ] && gi=1
