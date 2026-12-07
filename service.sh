@@ -24,7 +24,8 @@ PIDF="$BASE/daemon.pid"
 
 # defaults (also used for keys missing from older configs)
 TIMEOUT=300
-POLL=15
+POLL=5
+KERNEL_DELAY=60
 EXCLUDE=
 BLOCK_CAMERA=1
 BLOCK_MIC=1
@@ -44,7 +45,8 @@ BUNKER_APPS=
 if [ ! -f "$CONFIG" ]; then
   cat > "$CONFIG" <<'EOF'
 TIMEOUT=300
-POLL=15
+POLL=5
+KERNEL_DELAY=60
 EXCLUDE=
 BLOCK_CAMERA=1
 BLOCK_MIC=1
@@ -64,7 +66,8 @@ EOF
 fi
 . "$CONFIG"
 [ -z "$TIMEOUT" ] && TIMEOUT=300
-[ -z "$POLL" ] && POLL=15
+[ -z "$POLL" ] && POLL=5
+[ -z "$KERNEL_DELAY" ] && KERNEL_DELAY=60
 
 if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
   exit 0
@@ -200,7 +203,19 @@ cam_state() { cat "$BASE/state.camera" 2>/dev/null; }
 mic_state() { cat "$BASE/state.mic" 2>/dev/null; }
 loc_state() { cat "$BASE/state.location" 2>/dev/null; }
 
+# Anti-flap guard for the hard layers: once opened, a layer stays open at
+# least MIN_OPEN seconds. Apps (Samsung's camera above all) enumerate the
+# hardware while they start; a close->restart->open flicker in that window
+# crashes them ("There is no capability for : 20"). Permissions still
+# revoke instantly - this only damps the system/kernel toggles.
+MIN_OPEN=10
+gate_block() { # sensor - 0 if enough time has passed since it opened
+  o=$(cat "$BASE/opened.$1" 2>/dev/null); [ -z "$o" ] && o=0
+  [ $((NOW - o)) -ge "$MIN_OPEN" ]
+}
+
 block_camera() {
+  # full kernel block: sensor privacy + SELinux deny + provider restart
   cmd sensor_privacy enable 0 camera >/dev/null 2>&1
   sepol_patch "deny hal_camera_default video_device chr_file $CAMPERMS"
   restart_cam_provider
@@ -208,11 +223,27 @@ block_camera() {
   log "CAMERA BLOCKED (permission + system + kernel)"
 }
 
+block_camera_soft() {
+  # instant close: apps are locked out NOW (permission + sensor privacy,
+  # which cameraserver enforces for every client), but the provider is
+  # left alive so reopening the camera is instant and crash-free. The
+  # kernel deny lands after KERNEL_DELAY seconds of idle (block_camera).
+  cmd sensor_privacy enable 0 camera >/dev/null 2>&1
+  echo soft > "$BASE/state.camera"
+  date +%s > "$BASE/soft.camera"
+  log "CAMERA SOFT-BLOCKED (permission + system; kernel in ${KERNEL_DELAY}s if idle)"
+}
+
 open_camera() {
-  sepol_patch "allow hal_camera_default video_device chr_file $CAMPERMS"
-  restart_cam_provider
+  if [ "$(cam_state)" = "blocked" ]; then
+    # provider was restarted under the deny: lift it and restart so it
+    # re-enumerates the hardware
+    sepol_patch "allow hal_camera_default video_device chr_file $CAMPERMS"
+    restart_cam_provider
+  fi
   cmd sensor_privacy disable 0 camera >/dev/null 2>&1
   echo open > "$BASE/state.camera"
+  date +%s > "$BASE/opened.cam"
   log "CAMERA OPEN (fg app needs it)"
 }
 
@@ -225,6 +256,7 @@ block_mic() {
 open_mic() {
   cmd sensor_privacy disable 0 microphone >/dev/null 2>&1
   echo open > "$BASE/state.mic"
+  date +%s > "$BASE/opened.mic"
   log "MIC OPEN (fg app needs it)"
 }
 
@@ -237,6 +269,7 @@ block_location() {
 open_location() {
   cmd location set-location-enabled true >/dev/null 2>&1 || settings put secure location_mode 3 >/dev/null 2>&1
   echo open > "$BASE/state.location"
+  date +%s > "$BASE/opened.loc"
   log "LOCATION OPEN (fg app needs it)"
 }
 
@@ -279,17 +312,18 @@ net_reconcile() {
 }
 
 # ---- initial state: everything blocked, every grant revoked ----
+NOW=$(date +%s)
 LIST=$(granted_list)
 echo "$LIST" | cut -d' ' -f1 | sort -u | while read -r pkg; do
   [ -n "$pkg" ] || continue
   in_scope "$pkg" || continue
-  held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}')
+  held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}' | sort -u)
   [ -n "$held" ] && revoke_held "$pkg" $held
 done
 [ "$BLOCK_CAMERA" = "1" ] && block_camera
 [ "$BLOCK_MIC" = "1" ] && block_mic
 [ "$BLOCK_LOCATION" = "1" ] && block_location
-log "STARTED v2.1 timeout=${TIMEOUT}s poll=${POLL}s scope=$SCOPE enabled:${ENABLED:-none} dialer=$DIALER"
+log "STARTED v2.3 timeout=${TIMEOUT}s poll=${POLL}s scope=$SCOPE enabled:${ENABLED:-none} dialer=$DIALER"
 
 while true; do
   NOW=$(date +%s)
@@ -304,7 +338,7 @@ while true; do
       [ -n "$pkg" ] || continue
       [ "$pkg" = "$FG_NOW" ] && continue
       in_scope "$pkg" || continue
-      held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}')
+      held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}' | sort -u)
       [ -n "$held" ] && revoke_held "$pkg" $held
     done
     log "MANUAL SWEEP DONE"
@@ -316,7 +350,7 @@ while true; do
     [ -n "$pkg" ] || continue
     in_scope "$pkg" || continue
     if ! app_in_use "$pkg"; then
-      held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}')
+      held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}' | sort -u)
       [ -n "$held" ] && revoke_held "$pkg" $held
     fi
   done
@@ -327,6 +361,12 @@ while true; do
     declares "$FG_NOW" "android.permission.CAMERA" && using_cam=1
     declares "$FG_NOW" "android.permission.RECORD_AUDIO" && using_mic=1
     declares "$FG_NOW" "android.permission.ACCESS_FINE_LOCATION" && using_loc=1
+  fi
+  # A permission prompt on screen means an app is mid-request right now:
+  # pre-open the sensors so the app finds working hardware the moment the
+  # user taps Allow (apps that enumerate hardware at start crash otherwise).
+  if [ "$FG_NOW" = "com.google.android.permissioncontroller" ]; then
+    using_cam=1; using_mic=1; using_loc=1
   fi
   [ "$BLOCK_MIC" = "1" ] && in_call && using_mic=1
   echo "$LIST" | while read -r pkg perm; do
@@ -344,18 +384,22 @@ while true; do
   [ -f "$BASE/using.mic" ] && { rm -f "$BASE/using.mic"; using_mic=1; }
   [ -f "$BASE/using.loc" ] && { rm -f "$BASE/using.loc"; using_loc=1; }
 
-  # hard-layer transitions
+  # hard-layer transitions (anti-flap: gate_block damps the close)
   if [ "$BLOCK_CAMERA" = "1" ]; then
     if [ $using_cam -eq 1 ] && [ "$(cam_state)" != "open" ]; then open_camera; fi
-    if [ $using_cam -eq 0 ] && [ "$(cam_state)" != "blocked" ]; then block_camera; fi
+    if [ $using_cam -eq 0 ] && [ "$(cam_state)" = "open" ] && gate_block cam; then block_camera_soft; fi
+    if [ $using_cam -eq 0 ] && [ "$(cam_state)" = "soft" ]; then
+      softsince=$(cat "$BASE/soft.camera" 2>/dev/null); [ -z "$softsince" ] && softsince=0
+      if [ $((NOW - softsince)) -ge "$KERNEL_DELAY" ]; then block_camera; fi
+    fi
   fi
   if [ "$BLOCK_MIC" = "1" ]; then
     if [ $using_mic -eq 1 ] && [ "$(mic_state)" != "open" ]; then open_mic; fi
-    if [ $using_mic -eq 0 ] && [ "$(mic_state)" != "blocked" ]; then block_mic; fi
+    if [ $using_mic -eq 0 ] && [ "$(mic_state)" != "blocked" ] && gate_block mic; then block_mic; fi
   fi
   if [ "$BLOCK_LOCATION" = "1" ]; then
     if [ $using_loc -eq 1 ] && [ "$(loc_state)" != "open" ]; then open_location; fi
-    if [ $using_loc -eq 0 ] && [ "$(loc_state)" != "blocked" ]; then block_location; fi
+    if [ $using_loc -eq 0 ] && [ "$(loc_state)" != "blocked" ] && gate_block loc; then block_location; fi
   fi
   if [ "$BLOCK_NETWORK" = "1" ]; then net_reconcile; fi
 

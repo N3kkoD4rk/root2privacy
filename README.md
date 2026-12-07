@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3kkoD4rk/root2privacy/releases"><img src="https://img.shields.io/badge/release-v2.1-2ea44f" alt="Release v2.1"></a>
+  <a href="https://github.com/N3kkoD4rk/root2privacy/releases"><img src="https://img.shields.io/badge/release-v2.3-2ea44f" alt="Release v2.3"></a>
   <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&logoColor=white" alt="Android 12+">
   <img src="https://img.shields.io/badge/root-KernelSU%20%7C%20Magisk-blueviolet" alt="KernelSU | Magisk">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow" alt="MIT License"></a>
@@ -45,7 +45,7 @@ root2privacy now      # lock every protected app that is not in use, right now
 
 | Protection | How it is blocked while you are not using the app |
 |---|---|
-| **Camera** | Permission revoked + system sensor-privacy + **SELinux kernel deny on the camera HAL** (the provider restarts under the deny and cannot open a camera device) |
+| **Camera** | Permission revoked + system sensor-privacy instantly; the **SELinux kernel deny on the camera HAL** lands after 60 s idle (see note below) |
 | **Microphone** | Permission revoked + system sensor-privacy (opens automatically during phone calls; the dialer is never touched) |
 | **GPS / Location** | Permissions revoked + the **system location toggle** itself |
 | **Internet** | Per-app firewall: the app's UID gets `iptables` DROP rules (Wi-Fi and mobile data alike) |
@@ -62,6 +62,8 @@ Everything runs on the same lifecycle: a protection opens only while an in-scope
 
 > **Why the mic has no kernel layer:** the audio HAL path is shared with voice-call audio. An SELinux deny there could leave you with a phone that cannot hear you on calls. Layers 1+2 are enforced by the system itself and are not bypassable by apps, so the mic stays covered without risking your calls.
 
+> **Why the camera's kernel layer is deferred 60 s (`KERNEL_DELAY`):** some camera apps (Samsung's, for one) enumerate the hardware while they start and crash if the camera provider is mid-restart at that moment. So leaving a camera app closes the permission and sensor-privacy layers instantly — every app is locked out immediately, because cameraserver enforces both — while the provider stays alive for crash-free reopening. After 60 s with no camera use, the SELinux deny lands and the provider restarts under it: at rest, the full three layers are engaged. Set `KERNEL_DELAY=0` if you want the kernel deny instantly anyway.
+
 ## Requirements
 
 - **Android 12 (API 31) or newer** — the sensor-privacy layer does not exist below that.
@@ -75,6 +77,7 @@ Everything runs on the same lifecycle: a protection opens only while an in-scope
 ```ini
 TIMEOUT=300            # grace period in seconds: 0 = lock immediately on exit,
                        # or 60 / 300 / 600 / 1800 / 3600, or any custom value
+KERNEL_DELAY=60        # seconds of camera idle before the kernel deny lands (0 = instantly)
 POLL=15                # daemon check interval, seconds
 EXCLUDE=               # extra packages that are never touched
 BLOCK_CAMERA=1         # 1 = on, 0 = off, per protection:
