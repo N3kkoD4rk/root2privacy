@@ -1,0 +1,6 @@
+id=root2privacy
+name=Root2Privacy - Camera & Mic, Blocked Until You Say So
+version=1.0
+versionCode=1
+author=Yohander
+description=Camera and microphone are blocked at three layers by default: app permissions auto-revoked, system sensor-privacy toggles on, and a kernel SELinux deny on the camera HAL. Layers open only while an app that needs the sensor is in front of you (or while a call is live, for the mic); 5 minutes after you leave, everything closes again. Config: /data/adb/root2privacy/config - CLI: root2privacy status | now

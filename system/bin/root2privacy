@@ -1,0 +1,34 @@
+#!/system/bin/sh
+# Root2Privacy CLI
+BASE=/data/adb/root2privacy
+
+case "$1" in
+  status)
+    echo "--- config ($BASE/config) ---"
+    cat "$BASE/config" 2>/dev/null
+    echo "--- states ---"
+    echo "camera: $(cat "$BASE/state.camera" 2>/dev/null)"
+    echo "mic:    $(cat "$BASE/state.mic" 2>/dev/null)"
+    echo "--- daemon ---"
+    if [ -f "$BASE/daemon.pid" ] && kill -0 "$(cat "$BASE/daemon.pid")" 2>/dev/null; then
+      echo "running (pid $(cat "$BASE/daemon.pid"))"
+    else
+      echo "not running"
+    fi
+    echo "--- apps currently holding camera/mic ---"
+    dumpsys package packages 2>/dev/null | awk '
+      /^  Package \[/ { line=$0; sub(/.*Package \[/, "", line); sub(/\].*/, "", line); pkg=line }
+      /android\.permission\.CAMERA: granted=true/ { print pkg, "CAMERA" }
+      /android\.permission\.RECORD_AUDIO: granted=true/ { print pkg, "RECORD_AUDIO" }
+    '
+    echo "--- last log lines ---"
+    tail -n 15 "$BASE/root2privacy.log" 2>/dev/null
+    ;;
+  now)
+    touch "$BASE/revoke-now"
+    echo "Sweep requested: all non-foreground apps lose camera/mic on the next cycle."
+    ;;
+  *)
+    echo "Usage: root2privacy status | now"
+    ;;
+esac
