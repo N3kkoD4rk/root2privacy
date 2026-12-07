@@ -60,6 +60,8 @@ BLOCK_BLUETOOTH=$CFG_BLUETOOTH
 BLOCK_NETWORK=$CFG_NETWORK
 SCOPE=$CFG_SCOPE
 BUNKER_APPS=$CFG_APPS
+SYSTEM_APPS=$CFG_SYSTEM_APPS
+CLEAN_BLOAT=$CFG_BLOAT
 EOF
 }
 
@@ -98,13 +100,15 @@ if [ $? -ne 0 ]; then
     CFG_NOTIFICATIONS=0; CFG_STORAGE=0; CFG_CONTACTS=0; CFG_CALENDAR=0
     CFG_SMS=0; CFG_PHONE=0; CFG_BLUETOOTH=0; CFG_NETWORK=0
     CFG_SCOPE=all; CFG_APPS=
+    CFG_SYSTEM_APPS=safe; CFG_BLOAT=manual
     write_config
-    ui_print "  Quick install: Camera + Microphone, all apps."
+    ui_print "  Quick install: Camera + Microphone, all apps,"
+    ui_print "  safe system apps, cleaner in manual mode."
   fi
 else
   # ---- interactive wizard ----
   ui_print " "
-  ui_print "--- Step 1 of 3: what should the bunker block? ---"
+  ui_print "--- Step 1 of 5: what should the bunker block? ---"
   ask "Block the CAMERA when you are not using it?" 1;        CFG_CAMERA=$ANS
   ask "Block the MICROPHONE when you are not using it?" 1;    CFG_MIC=$ANS
   ask "Block GPS / LOCATION (system-wide toggle included)?" 0; CFG_LOCATION=$ANS
@@ -133,7 +137,7 @@ else
   [ "$CFG_BLUETOOTH" = "1" ] && SELPERMS="$SELPERMS android.permission.BLUETOOTH_CONNECT"
 
   ui_print " "
-  ui_print "--- Step 2 of 3: which apps go into the bunker? ---"
+  ui_print "--- Step 2 of 5: which apps go into the bunker? ---"
   ask "Protect ALL apps?" 1
   CFG_APPS=
   if [ "$ANS" = "1" ]; then
@@ -170,7 +174,7 @@ else
   fi
 
   ui_print " "
-  ui_print "--- Step 3 of 3: grace period ---"
+  ui_print "--- Step 3 of 5: grace period ---"
   ui_print "  After you leave an app, how long before it locks?"
   ui_print "    [ VOL+ = next option ]   [ VOL- = choose this one ]"
   ui_print "    (no answer = 5 minutes; custom values later in"
@@ -200,6 +204,35 @@ else
   done
   ui_print "  Grace period set: $CFG_TIMEOUT seconds."
 
+  ui_print " "
+  ui_print "--- Step 4 of 5: system apps ---"
+  ask "Also guard the SAFE system apps (vendor cameras, voice assistants)?" 1
+  if [ "$ANS" = "1" ]; then
+    CFG_SYSTEM_APPS=safe
+    ask "Guard ALL system apps? (advanced - can break phone features)" 0
+    [ "$ANS" = "1" ] && CFG_SYSTEM_APPS=all
+  else
+    CFG_SYSTEM_APPS=off
+  fi
+  ui_print "  System apps: $CFG_SYSTEM_APPS"
+
+  ui_print " "
+  ui_print "--- Step 5 of 5: spyware / ads / tracker cleaner ---"
+  ui_print "  Modes: MANUAL = only when you run it (default)."
+  ui_print "         AUTO = standard list at every boot (recommended)."
+  ui_print "         FULL = auto + aggressive list - real apps too:"
+  ui_print "                Facebook and others stop working."
+  ask "Cleaner mode AUTO (recommended)?" 0
+  if [ "$ANS" = "1" ]; then
+    CFG_BLOAT=auto
+    ask "Use the FULL aggressive list too?" 0
+    [ "$ANS" = "1" ] && CFG_BLOAT=full
+  else
+    ask "Keep the cleaner MANUAL (run it yourself)?" 1
+    if [ "$ANS" = "1" ]; then CFG_BLOAT=manual; else CFG_BLOAT=off; fi
+  fi
+  ui_print "  Cleaner mode: $CFG_BLOAT"
+
   write_config
   ui_print " "
   ui_print "  Configuration saved."
@@ -214,3 +247,5 @@ rm -f "$KEYF"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/system/bin/root2privacy" 0 0 0755
+set_perm "$MODPATH/bloat-list.txt" 0 0 0644
+set_perm "$MODPATH/bloat-list-full.txt" 0 0 0644

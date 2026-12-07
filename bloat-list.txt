@@ -1,0 +1,62 @@
+# Root2Privacy - spyware / ads / tracker / bloat list
+#
+# When the cleaner is enabled (CLEAN_BLOAT=1, or `root2privacy clean`),
+# every package listed here that is actually installed on the device is
+# DISABLED (never uninstalled) and recorded, so the whole operation can
+# be undone at any time with:  root2privacy restore-bloat
+#
+# The list is deliberately conservative: preinstalled services whose only
+# job is advertising, sponsored app installs, or telemetry - the entries
+# documented by the Universal Android Debloater community and vendor
+# forums. Real user apps are never listed. One package per line;
+# everything after # is a comment. Edit your copy at
+# /data/adb/root2privacy/bloat-list.txt to add your own.
+
+# --- Meta / Facebook preinstalled services (background services that
+#     install and update Meta apps and report usage) ---
+com.facebook.system
+com.facebook.appmanager
+com.facebook.services
+com.facebook.aura
+
+# --- Digital Turbine "Ignite" (preloads sponsored apps without asking) ---
+com.dti.att
+com.dti.tmobile
+com.dti.sprint
+com.dti.verizon
+com.dti.uscellular
+com.dti.tracfone
+com.dti.glgm
+com.dti.motorola
+
+# --- ironSource Aura (setup-time sponsored app offers, carrier builds) ---
+com.aura.oobe.samsung
+com.aura.oobe.att
+com.aura.oobe.tmobile
+com.aura.oobe.verizon
+com.aura.oobe.uscellular
+
+# --- T-Mobile AppSelector (installs sponsored apps after setup/updates) ---
+com.tmobile.pr.adapt
+
+# --- Xiaomi ads and analytics ---
+com.miui.analytics
+com.miui.systemAdSolution
+com.miui.msa.global
+com.miui.daemon
+
+# --- Samsung content/ads feed and Chrome sponsor customizations ---
+com.samsung.android.app.spage
+com.sec.android.app.chromecustomizations
+
+# --- Google feedback agent and usage tracker ---
+com.google.android.feedback
+com.google.android.apps.wellbeing
+
+# --- HeyTap push-ads service (OnePlus / Oppo / Realme) ---
+com.heytap.mcs
+
+# --- Preload stubs whose only job is pushing an install ---
+com.netflix.partner.activation
+com.amazon.appmanager
+com.microsoft.appmanager

@@ -1,0 +1,41 @@
+# Root2Privacy - FULL bloat list (aggressive tier)
+#
+# WARNING: unlike bloat-list.txt, the packages here are REAL apps and
+# vendor services. Disabling them can break the apps themselves -
+# Facebook and Messenger will stop working, the Galaxy Store will not
+# open, Bixby dies, and so on. That is the point of this tier: nothing
+# from these vendors runs at all. Everything is restorable with:
+#   root2privacy restore-bloat
+# This list is only applied in FULL mode (CLEAN_BLOAT=full, or
+# `root2privacy clean full`), on top of bloat-list.txt.
+
+# --- Meta apps themselves ---
+com.facebook.katana
+com.facebook.orca
+com.facebook.pages.app
+com.facebook.creatorstudio
+com.meta.view
+com.meta.services
+
+# --- Vendor stores and assistants ---
+com.sec.android.app.samsungapps
+com.samsung.android.bixby.agent
+com.samsung.android.bixby.wakeup
+com.samsung.android.bixby.service
+com.xiaomi.mipicks
+com.huawei.appmarket
+com.heytap.market
+com.oppo.market
+com.bbk.appstore
+
+# --- Vendor account / cloud nags ---
+com.samsung.android.scloud
+com.miui.cloudservice
+com.miui.cloudbackup
+com.huawei.hwid
+com.heytap.usercenter
+
+# --- Google usage/diagnostics that phone home ---
+com.google.android.apps.turbo
+com.google.android.apps.restore
+com.google.android.partnersetup

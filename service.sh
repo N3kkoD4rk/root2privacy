@@ -41,6 +41,8 @@ BLOCK_BLUETOOTH=0
 BLOCK_NETWORK=0
 SCOPE=all
 BUNKER_APPS=
+SYSTEM_APPS=safe
+CLEAN_BLOAT=manual
 
 if [ ! -f "$CONFIG" ]; then
   cat > "$CONFIG" <<'EOF'
@@ -62,12 +64,22 @@ BLOCK_BLUETOOTH=0
 BLOCK_NETWORK=0
 SCOPE=all
 BUNKER_APPS=
+SYSTEM_APPS=safe
+CLEAN_BLOAT=manual
 EOF
 fi
 . "$CONFIG"
 [ -z "$TIMEOUT" ] && TIMEOUT=300
 [ -z "$POLL" ] && POLL=5
 [ -z "$KERNEL_DELAY" ] && KERNEL_DELAY=60
+[ -z "$SYSTEM_APPS" ] && SYSTEM_APPS=safe
+[ -z "$CLEAN_BLOAT" ] && CLEAN_BLOAT=manual
+# CLEAN_BLOAT modes: off | manual (only when you run it) | auto
+# (standard list at every boot - recommended) | full (auto + the
+# aggressive list; some apps, e.g. Facebook, stop working).
+# Legacy values: 1 = auto, 0 = manual.
+[ "$CLEAN_BLOAT" = "1" ] && CLEAN_BLOAT=auto
+[ "$CLEAN_BLOAT" = "0" ] && CLEAN_BLOAT=manual
 
 if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
   exit 0
@@ -132,8 +144,43 @@ is_excluded() {
   return 1
 }
 
+# ---- system apps ----
+# SYSTEM_APPS=off  : system apps are never touched.
+# SYSTEM_APPS=safe : only the system apps in SAFE_SYSTEM below join the
+#                    bunker - vendor cameras, voice assistants and other
+#                    consumer apps whose runtime permissions can be
+#                    revoked without breaking any phone function.
+# SYSTEM_APPS=all  : every system app joins, except HARD_EXCLUDE and the
+#                    DANGER_SYSTEM core (telephony, providers, settings,
+#                    Google services...) whose permissions keep the
+#                    phone itself working.
+SYSTEM_PKGS_FILE="$BASE/system-pkgs.txt"
+pm list packages -s 2>/dev/null | sed 's/^package://' > "$SYSTEM_PKGS_FILE"
+
+SAFE_SYSTEM="com.sec.android.app.camera com.google.android.GoogleCamera com.android.camera com.android.camera2 com.xiaomi.camera com.miui.camera com.oneplus.camera com.oppo.camera com.motorola.camera com.motorola.camera2 com.motorola.camera3 com.sonyericsson.android.camera com.huawei.camera com.lge.camera com.sec.android.app.voicenote com.samsung.android.bixby.agent com.samsung.android.bixby.wakeup com.samsung.android.voicewakeup com.google.android.youtube com.google.android.apps.youtube.music com.google.android.apps.meetings com.google.android.apps.tachyon com.google.android.apps.photos com.samsung.android.app.spage com.samsung.android.voc com.sec.android.gallery3d com.samsung.android.gallery com.google.android.apps.nbu.files com.sec.android.app.myfiles com.google.android.apps.maps com.sec.android.app.sbrowser com.android.chrome"
+
+DANGER_SYSTEM="com.android.phone com.android.server.telecom com.android.providers.telephony com.android.providers.contacts com.android.providers.calendar com.android.providers.media com.android.providers.media.module com.android.providers.settings com.android.providers.downloads com.android.providers.userdictionary com.google.android.gms com.google.android.gsf com.android.settings com.android.packageinstaller com.google.android.packageinstaller com.android.permissioncontroller com.google.android.permissioncontroller com.android.networkstack com.android.bluetooth com.android.nfc com.samsung.android.providers.contacts com.samsung.android.providers.calendar com.sec.android.provider.badge com.samsung.android.telephonyui com.android.providers.blockednumber"
+
+is_system() { grep -qx "$1" "$SYSTEM_PKGS_FILE" 2>/dev/null; }
+is_safe_system() {
+  case " $SAFE_SYSTEM " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+is_danger_system() {
+  case " $DANGER_SYSTEM " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
 in_scope() {
   is_excluded "$1" && return 1
+  if is_system "$1"; then
+    case "$SYSTEM_APPS" in
+      off) return 1 ;;
+      safe) is_safe_system "$1" || return 1 ;;
+      all) is_danger_system "$1" && return 1 ;;
+      *) return 1 ;;
+    esac
+  fi
   if [ "$SCOPE" = "list" ]; then
     case " $BUNKER_APPS " in
       *" $1 "*) return 0 ;;
@@ -141,6 +188,39 @@ in_scope() {
     esac
   fi
   return 0
+}
+
+# ---- spyware / ads / tracker cleaner ----
+# Disables (never uninstalls) the packages in bloat-list.txt that are
+# installed on this device, and records them so `root2privacy
+# restore-bloat` can undo everything. In FULL mode the aggressive
+# bloat-list-full.txt is applied on top (real apps - Facebook and
+# friends stop working). A user's own lists at $BASE win over the
+# shipped ones.
+clean_bloat() { # $1 = standard | full
+  rec="$BASE/bloat-disabled.txt"
+  touch "$rec"
+  disabled_now=$(pm list packages -d 2>/dev/null | sed 's/^package://' | tr '\n' ' ')
+  lists="bloat-list.txt"
+  [ "$1" = "full" ] && lists="bloat-list.txt bloat-list-full.txt"
+  for name in $lists; do
+    blist="$BASE/$name"
+    [ -f "$blist" ] || blist="$MODDIR/$name"
+    [ -f "$blist" ] || continue
+    for pkg in $(sed 's/#.*//' "$blist" | tr -d '\r'); do
+      [ -n "$pkg" ] || continue
+      pm path "$pkg" >/dev/null 2>&1 || continue
+      case " $disabled_now " in
+        *" $pkg "*)
+          grep -qx "$pkg" "$rec" || echo "$pkg" >> "$rec"
+          continue ;;
+      esac
+      if pm disable-user --user 0 "$pkg" >/dev/null 2>&1; then
+        grep -qx "$pkg" "$rec" || echo "$pkg" >> "$rec"
+        log "BLOAT DISABLED $pkg"
+      fi
+    done
+  done
 }
 
 granted_list() {
@@ -323,7 +403,11 @@ done
 [ "$BLOCK_CAMERA" = "1" ] && block_camera
 [ "$BLOCK_MIC" = "1" ] && block_mic
 [ "$BLOCK_LOCATION" = "1" ] && block_location
-log "STARTED v2.3 timeout=${TIMEOUT}s poll=${POLL}s scope=$SCOPE enabled:${ENABLED:-none} dialer=$DIALER"
+case "$CLEAN_BLOAT" in
+  auto) clean_bloat standard ;;
+  full) clean_bloat full ;;
+esac
+log "STARTED v3.0 timeout=${TIMEOUT}s poll=${POLL}s scope=$SCOPE system=$SYSTEM_APPS bloat=$CLEAN_BLOAT enabled:${ENABLED:-none} dialer=$DIALER"
 
 while true; do
   NOW=$(date +%s)

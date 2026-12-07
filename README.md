@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N3kkoD4rk/root2privacy/releases"><img src="https://img.shields.io/badge/release-v2.3-2ea44f" alt="Release v2.3"></a>
+  <a href="https://github.com/N3kkoD4rk/root2privacy/releases"><img src="https://img.shields.io/badge/release-v3.0-2ea44f" alt="Release v3.0"></a>
   <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&logoColor=white" alt="Android 12+">
   <img src="https://img.shields.io/badge/root-KernelSU%20%7C%20Magisk-blueviolet" alt="KernelSU | Magisk">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow" alt="MIT License"></a>
@@ -51,13 +51,15 @@ Flash the zip and the installer talks to you with the **volume keys** — profes
 - **Step 1 — What should the bunker block?** Camera, microphone, GPS/location, internet, body sensors, notifications, storage, contacts, calendar, SMS, phone, Bluetooth. VOL+ = yes, VOL- = no, per item.
 - **Step 2 — Which apps?** All of them, or pick: the installer **scans your installed apps** and offers only the ones that actually use the protections you picked; you add each one to the bunker with VOL+.
 - **Step 3 — Grace period.** Immediately on exit, 1, 5, 10, 30 or 60 minutes — VOL+ cycles the options, VOL- picks. Any custom value can be set later in `root2privacy setup`.
+- **Step 4 — System apps.** Guard the safe ones (the default), all of them (advanced), or none.
+- **Step 5 — Spyware / ads / tracker cleaner.** Manual (the default), auto at every boot (recommended), or full.
 
-Nobody answers? The quick defaults apply: **camera + microphone, all apps**.
+Nobody answers? The quick defaults apply: **camera + microphone, all apps, safe system apps, cleaner in manual mode**.
 
 Change your mind later, any time, from a root shell:
 
 ```sh
-root2privacy setup    # menus: protections, app scope, grace period
+root2privacy setup    # menus: protections, app scope, grace period, system apps, cleaner
 root2privacy status   # config, layer states, daemon, log
 root2privacy now      # lock every protected app that is not in use, right now
 ```
@@ -85,6 +87,34 @@ Everything runs on the same lifecycle: a protection opens only while an in-scope
 
 > **Why the camera's kernel layer is deferred 60 s (`KERNEL_DELAY`):** some camera apps (Samsung's, for one) enumerate the hardware while they start and crash if the camera provider is mid-restart at that moment. So leaving a camera app closes the permission and sensor-privacy layers instantly — every app is locked out immediately, because cameraserver enforces both — while the provider stays alive for crash-free reopening. After 60 s with no camera use, the SELinux deny lands and the provider restarts under it: at rest, the full three layers are engaged. Set `KERNEL_DELAY=0` if you want the kernel deny instantly anyway.
 
+## 🏛️ System apps
+
+The bunker can guard the apps that came with the phone too, in three modes (`SYSTEM_APPS`):
+
+- **`safe` (default)** — only system apps whose runtime permissions can be revoked without breaking any phone function: vendor camera apps (Samsung, Google, Xiaomi, OnePlus, Motorola, Sony, Huawei, LG), voice assistants, browsers, galleries, YouTube and similar consumer apps.
+- **`all` (advanced)** — every system app joins the bunker, except a protected core that is never touched: telephony, the dialer and in-call UI, contact/calendar/media providers, Settings, the permission controller, package installers, Bluetooth/NFC stacks, SystemUI and Google Play services.
+- **`off`** — system apps are never touched; only the apps you installed are guarded.
+
+## 🧹 Spyware, ads and tracker cleaner
+
+Modern phones ship with preinstalled packages whose only job is advertising, sponsored app installs or telemetry: Meta's background services, Digital Turbine's Ignite preloaders, ironSource Aura, T-Mobile's AppSelector, Xiaomi's ad system, carrier selectors, and more. The cleaner **disables** them — never uninstalls — records every one, and can restore them all at any time:
+
+```sh
+root2privacy clean         # standard list, run it now
+root2privacy clean full    # standard + full list, run it now
+root2privacy bloat-list    # which listed packages are on this phone
+root2privacy restore-bloat # re-enable everything the cleaner disabled
+```
+
+Four modes (`CLEAN_BLOAT`):
+
+- **`off`** — the cleaner never runs.
+- **`manual` (default)** — nothing happens until you run `root2privacy clean` yourself.
+- **`auto` (recommended)** — the standard list is applied at every boot: the documented ads/telemetry/preload services stay disabled even if a system update re-enables them.
+- **`full`** — auto, plus the aggressive list in `bloat-list-full.txt`: real apps and vendor services (Facebook, Messenger, the Galaxy Store, Bixby, vendor app stores and account nags). Those apps **stop working** — that is the point of this tier — and everything stays restorable with `root2privacy restore-bloat`.
+
+Both lists are plain text, one package per line, and you can override either by placing your own copy in `/data/adb/root2privacy/`.
+
 ## 📋 Requirements
 
 - **Android 12 (API 31) or newer** — the sensor-privacy layer does not exist below that.
@@ -93,7 +123,7 @@ Everything runs on the same lifecycle: a protection opens only while an in-scope
 
 ## ⬇️ Install
 
-1. Download `Root2Privacy-v2.3.zip` from the [latest release](https://github.com/N3kkoD4rk/root2privacy/releases/latest).
+1. Download `Root2Privacy-v3.0.zip` from the [latest release](https://github.com/N3kkoD4rk/root2privacy/releases/latest).
 2. Flash it in KernelSU or Magisk.
 3. Reboot. The daemon starts on boot and immediately puts the chosen protections into the blocked state.
 
@@ -113,6 +143,8 @@ BLOCK_LOCATION=0       #   CONTACTS CALENDAR SMS PHONE BLUETOOTH
 BLOCK_NETWORK=0
 SCOPE=all              # all | list
 BUNKER_APPS=           # package list, used when SCOPE=list
+SYSTEM_APPS=safe       # safe | all | off - how system apps are guarded
+CLEAN_BLOAT=manual     # off | manual | auto | full - the ads/spyware cleaner
 ```
 
 The dialer, the in-call UI, SystemUI, the permission controller and your root manager are always excluded, no matter what. Config is read when the daemon starts; `root2privacy setup` restarts it for you.

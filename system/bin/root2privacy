@@ -12,8 +12,73 @@ cfg_set() {
   fi
 }
 
-daemon_restart() {
-  if [ -f "$BASE/daemon.pid" ]; then
+find_moddir() {
+  for d in /data/adb/modules/root2privacy /data/adb/modules_update/root2privacy; do
+    [ -f "$d/service.sh" ] && echo "$d"
+  done
+}
+
+bloat_list_file() { # $1 = file name
+  if [ -f "$BASE/$1" ]; then echo "$BASE/$1"; return; fi
+  md=$(find_moddir)
+  [ -n "$md" ] && [ -f "$md/$1" ] && echo "$md/$1"
+}
+
+bloat_pkgs() { # $1 = standard | full
+  for name in bloat-list.txt bloat-list-full.txt; do
+    [ "$name" = "bloat-list-full.txt" ] && [ "$1" != "full" ] && continue
+    f=$(bloat_list_file "$name")
+    [ -n "$f" ] && sed 's/#.*//' "$f" | tr -d '\r' | grep -v '^$'
+  done
+}
+
+do_clean() { # $1 = standard | full
+  tier=${1:-standard}
+  rec="$BASE/bloat-disabled.txt"; touch "$rec"
+  disabled_now=$(pm list packages -d 2>/dev/null | sed 's/^package://' | tr '\n' ' ')
+  n=0
+  for pkg in $(bloat_pkgs "$tier"); do
+    pm path "$pkg" >/dev/null 2>&1 || continue
+    case " $disabled_now " in *" $pkg "*) grep -qx "$pkg" "$rec" || echo "$pkg" >> "$rec"; continue ;; esac
+    if pm disable-user --user 0 "$pkg" >/dev/null 2>&1; then
+      grep -qx "$pkg" "$rec" || echo "$pkg" >> "$rec"
+      echo "  disabled: $pkg"; n=$((n+1))
+    fi
+  done
+  echo " Cleaner done ($tier list): $n package(s) disabled now, $(grep -c . "$rec" 2>/dev/null) recorded in total."
+  echo " Undo everything with: root2privacy restore-bloat"
+}
+
+do_restore_bloat() {
+  rec="$BASE/bloat-disabled.txt"
+  if [ ! -s "$rec" ]; then echo " Nothing recorded - nothing to restore."; return; fi
+  n=0
+  for pkg in $(cat "$rec"); do
+    if pm enable "$pkg" >/dev/null 2>&1; then echo "  re-enabled: $pkg"; n=$((n+1)); fi
+  done
+  : > "$rec"
+  echo " Restored $n package(s)."
+}
+
+do_bloat_list() {
+  echo " STANDARD list - installed on this device:"
+  for pkg in $(bloat_pkgs standard); do
+    if pm path "$pkg" >/dev/null 2>&1; then
+      if pm list packages -d 2>/dev/null | grep -qx "package:$pkg"; then st=DISABLED; else st=enabled; fi
+      echo "  [$st] $pkg"
+    fi
+  done
+  echo " FULL list (aggressive - apps like Facebook stop working):"
+  for pkg in $(bloat_pkgs full); do
+    case " $(bloat_pkgs standard) " in *" $pkg "*) continue ;; esac
+    if pm path "$pkg" >/dev/null 2>&1; then
+      if pm list packages -d 2>/dev/null | grep -qx "package:$pkg"; then st=DISABLED; else st=enabled; fi
+      echo "  [$st] $pkg"
+    fi
+  done
+}
+
+daemon_restart() {  if [ -f "$BASE/daemon.pid" ]; then
     pid=$(cat "$BASE/daemon.pid" 2>/dev/null)
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
     n=0
@@ -54,7 +119,9 @@ setup_main() {
     echo " 1) Protections (what the bunker blocks)"
     echo " 2) Apps (all apps, or pick the bunker apps)"
     echo " 3) Grace period (now: $(cfg_get TIMEOUT)s)"
-    echo " 4) Save and restart the daemon"
+    echo " 4) System apps (now: $(cfg_get SYSTEM_APPS))"
+    echo " 5) Spyware / ads / tracker cleaner (mode: $(cfg_get CLEAN_BLOAT))"
+    echo " 6) Save and restart the daemon"
     echo " 0) Exit without saving more changes"
     printf " Choose: "
     read -r choice || return 0
@@ -62,8 +129,70 @@ setup_main() {
       1) setup_categories ;;
       2) setup_apps ;;
       3) setup_grace ;;
-      4) daemon_restart; return 0 ;;
+      4) setup_system ;;
+      5) setup_bloat ;;
+      6) daemon_restart; return 0 ;;
       0) echo " Done. Run 'root2privacy setup' again any time."; return 0 ;;
+      *) echo " ?" ;;
+    esac
+  done
+}
+
+setup_system() {
+  echo ""
+  echo " System apps - should the bunker also guard apps that came"
+  echo " with the phone?"
+  echo "  1) Safe ones only (recommended): vendor cameras, voice"
+  echo "     assistants and other consumer apps. The phone core"
+  echo "     (telephony, settings, providers, Google services)"
+  echo "     is never touched."
+  echo "  2) All system apps (advanced): everything except the"
+  echo "     protected core. Can break phone features."
+  echo "  3) Off: system apps are never touched."
+  echo "  0) Back"
+  printf " Choose: "
+  read -r s || return 0
+  case "$s" in
+    1) cfg_set SYSTEM_APPS safe; echo " System apps: safe ones only." ;;
+    2) cfg_set SYSTEM_APPS all; echo " System apps: ALL (advanced)." ;;
+    3) cfg_set SYSTEM_APPS off; echo " System apps: off." ;;
+    *) echo " Unchanged." ;;
+  esac
+  echo " (Applies when you save and restart the daemon.)"
+}
+
+setup_bloat() {
+  while true; do
+    mode=$(cfg_get CLEAN_BLOAT); [ -z "$mode" ] && mode=manual
+    [ "$mode" = "1" ] && mode=auto; [ "$mode" = "0" ] && mode=manual
+    echo ""
+    echo " Spyware / ads / tracker cleaner - mode: $mode"
+    echo " Disables preinstalled packages whose only job is ads,"
+    echo " sponsored app installs or telemetry (Meta services,"
+    echo " Digital Turbine, ironSource Aura, Xiaomi ads, carrier"
+    echo " selectors...). Nothing is uninstalled; all restorable."
+    echo "  1) Mode: OFF (the cleaner never runs)"
+    echo "  2) Mode: MANUAL (only when you run it - default)"
+    echo "  3) Mode: AUTO (standard list at every boot - recommended)"
+    echo "  4) Mode: FULL (auto + aggressive list: real apps too -"
+    echo "     Facebook, Messenger, Galaxy Store... stop working)"
+    echo "  5) Run the cleaner NOW (standard list)"
+    echo "  6) Run the cleaner NOW (FULL list)"
+    echo "  7) Show which listed packages are on this phone"
+    echo "  8) Restore everything the cleaner disabled"
+    echo "  0) Back"
+    printf " Choose: "
+    read -r b || return 0
+    case "$b" in
+      1) cfg_set CLEAN_BLOAT off; echo " Cleaner mode: OFF (applies on save/restart)" ;;
+      2) cfg_set CLEAN_BLOAT manual; echo " Cleaner mode: MANUAL (applies on save/restart)" ;;
+      3) cfg_set CLEAN_BLOAT auto; echo " Cleaner mode: AUTO (applies on save/restart)" ;;
+      4) cfg_set CLEAN_BLOAT full; echo " Cleaner mode: FULL (applies on save/restart)" ;;
+      5) do_clean standard ;;
+      6) do_clean full ;;
+      7) do_bloat_list ;;
+      8) do_restore_bloat ;;
+      0) return 0 ;;
       *) echo " ?" ;;
     esac
   done
@@ -203,6 +332,8 @@ case "$1" in
     for s in camera mic location; do
       [ -f "$BASE/state.$s" ] && echo "$s: $(cat "$BASE/state.$s")"
     done
+    echo "--- bloat cleaner ---"
+    echo "mode: $(cfg_get CLEAN_BLOAT)   disabled packages recorded: $(grep -c . "$BASE/bloat-disabled.txt" 2>/dev/null || echo 0)"
     echo "--- daemon ---"
     if [ -f "$BASE/daemon.pid" ] && kill -0 "$(cat "$BASE/daemon.pid")" 2>/dev/null; then
       echo "running (pid $(cat "$BASE/daemon.pid"))"
@@ -219,7 +350,16 @@ case "$1" in
   setup)
     setup_main
     ;;
+  clean)
+    if [ "$2" = "full" ]; then do_clean full; else do_clean standard; fi
+    ;;
+  restore-bloat)
+    do_restore_bloat
+    ;;
+  bloat-list)
+    do_bloat_list
+    ;;
   *)
-    echo "Usage: root2privacy status | now | setup"
+    echo "Usage: root2privacy status | now | setup | clean [full] | restore-bloat | bloat-list"
     ;;
 esac
