@@ -1,34 +1,199 @@
 #!/system/bin/sh
-# Root2Privacy CLI
+# Root2Privacy CLI: status | now | setup
 BASE=/data/adb/root2privacy
+CONFIG="$BASE/config"
+
+cfg_get() { grep "^$1=" "$CONFIG" 2>/dev/null | tail -n 1 | cut -d= -f2-; }
+cfg_set() {
+  if grep -q "^$1=" "$CONFIG" 2>/dev/null; then
+    sed -i "s|^$1=.*|$1=$2|" "$CONFIG"
+  else
+    echo "$1=$2" >> "$CONFIG"
+  fi
+}
+
+daemon_restart() {
+  if [ -f "$BASE/daemon.pid" ]; then
+    pid=$(cat "$BASE/daemon.pid" 2>/dev/null)
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    n=0
+    while [ $n -lt 10 ]; do kill -0 "$pid" 2>/dev/null || break; sleep 1; n=$((n+1)); done
+    kill -9 "$pid" 2>/dev/null
+    rm -f "$BASE/daemon.pid"
+  fi
+  MODDIR=""
+  for d in /data/adb/modules/root2privacy /data/adb/modules_update/root2privacy; do
+    [ -f "$d/service.sh" ] && MODDIR=$d
+  done
+  if [ -n "$MODDIR" ]; then
+    nohup /system/bin/sh "$MODDIR/service.sh" >/dev/null 2>&1 &
+    echo "Daemon restarted with the new configuration."
+  else
+    echo "Module folder not found - reboot to apply the new configuration."
+  fi
+}
+
+CATS="CAMERA MIC LOCATION NETWORK SENSORS NOTIFICATIONS STORAGE CONTACTS CALENDAR SMS PHONE BLUETOOTH"
+cat_label() {
+  case "$1" in
+    CAMERA) echo "Camera" ;; MIC) echo "Microphone" ;;
+    LOCATION) echo "GPS / Location" ;; NETWORK) echo "Internet (Wi-Fi + mobile data)" ;;
+    SENSORS) echo "Body sensors" ;; NOTIFICATIONS) echo "Notifications" ;;
+    STORAGE) echo "Storage / Media" ;; CONTACTS) echo "Contacts" ;;
+    CALENDAR) echo "Calendar" ;; SMS) echo "SMS" ;;
+    PHONE) echo "Phone state / call log" ;; BLUETOOTH) echo "Bluetooth" ;;
+  esac
+}
+
+setup_main() {
+  echo "=============================="
+  echo " Root2Privacy - setup"
+  echo "=============================="
+  while true; do
+    echo ""
+    echo " 1) Protections (what the bunker blocks)"
+    echo " 2) Apps (all apps, or pick the bunker apps)"
+    echo " 3) Grace period (now: $(cfg_get TIMEOUT)s)"
+    echo " 4) Save and restart the daemon"
+    echo " 0) Exit without saving more changes"
+    printf " Choose: "
+    read -r choice || return 0
+    case "$choice" in
+      1) setup_categories ;;
+      2) setup_apps ;;
+      3)
+        printf " Grace period in seconds (e.g. 300): "
+        read -r t
+        case "$t" in ''|*[!0-9]*) echo " Not a number - unchanged." ;;
+          *) cfg_set TIMEOUT "$t"; echo " Grace period set to ${t}s (applies on save)." ;;
+        esac ;;
+      4) daemon_restart; return 0 ;;
+      0) echo " Done. Run 'root2privacy setup' again any time."; return 0 ;;
+      *) echo " ?" ;;
+    esac
+  done
+}
+
+setup_categories() {
+  while true; do
+    echo ""
+    echo " Protections - enter numbers to toggle, 0 to go back:"
+    i=0
+    for c in $CATS; do
+      i=$((i+1))
+      v=$(cfg_get "BLOCK_$c"); [ "$v" = "1" ] && st=ON || st=OFF
+      printf "  %2d) [%-3s] %s\n" "$i" "$st" "$(cat_label $c)"
+    done
+    printf " Toggle: "
+    read -r nums || return 0
+    [ "$nums" = "0" ] && return 0
+    for n in $nums; do
+      i=0
+      for c in $CATS; do
+        i=$((i+1))
+        if [ "$n" = "$i" ]; then
+          v=$(cfg_get "BLOCK_$c"); [ "$v" = "1" ] && nv=0 || nv=1
+          cfg_set "BLOCK_$c" "$nv"
+          echo "  $(cat_label $c) -> $([ "$nv" = "1" ] && echo ON || echo OFF)"
+        fi
+      done
+    done
+  done
+}
+
+setup_apps() {
+  scope=$(cfg_get SCOPE); [ -z "$scope" ] && scope=all
+  echo ""
+  echo " Current scope: $scope"
+  printf " Protect ALL apps? (y = all, n = pick the bunker apps): "
+  read -r a
+  case "$a" in
+    n|N)
+      cfg_set SCOPE list
+      # permission set of enabled categories, to offer relevant apps
+      SELPERMS=""
+      [ "$(cfg_get BLOCK_CAMERA)" = "1" ] && SELPERMS="$SELPERMS android.permission.CAMERA"
+      [ "$(cfg_get BLOCK_MIC)" = "1" ] && SELPERMS="$SELPERMS android.permission.RECORD_AUDIO"
+      [ "$(cfg_get BLOCK_LOCATION)" = "1" ] && SELPERMS="$SELPERMS android.permission.ACCESS_FINE_LOCATION"
+      [ "$(cfg_get BLOCK_SENSORS)" = "1" ] && SELPERMS="$SELPERMS android.permission.BODY_SENSORS"
+      [ "$(cfg_get BLOCK_NOTIFICATIONS)" = "1" ] && SELPERMS="$SELPERMS android.permission.POST_NOTIFICATIONS"
+      [ "$(cfg_get BLOCK_STORAGE)" = "1" ] && SELPERMS="$SELPERMS android.permission.READ_MEDIA_IMAGES"
+      [ "$(cfg_get BLOCK_CONTACTS)" = "1" ] && SELPERMS="$SELPERMS android.permission.READ_CONTACTS"
+      [ "$(cfg_get BLOCK_CALENDAR)" = "1" ] && SELPERMS="$SELPERMS android.permission.READ_CALENDAR"
+      [ "$(cfg_get BLOCK_SMS)" = "1" ] && SELPERMS="$SELPERMS android.permission.READ_SMS"
+      [ "$(cfg_get BLOCK_PHONE)" = "1" ] && SELPERMS="$SELPERMS android.permission.READ_PHONE_STATE"
+      [ "$(cfg_get BLOCK_BLUETOOTH)" = "1" ] && SELPERMS="$SELPERMS android.permission.BLUETOOTH_CONNECT"
+      echo " Scanning your apps..."
+      CANDIDATES=""
+      for pkg in $(pm list packages -3 2>/dev/null | sed 's/^package://'); do
+        if [ -z "$SELPERMS" ]; then CANDIDATES="$CANDIDATES $pkg"; continue; fi
+        dump=$(dumpsys package "$pkg" 2>/dev/null)
+        for p in $SELPERMS; do
+          if echo "$dump" | grep -q "$p"; then CANDIDATES="$CANDIDATES $pkg"; break; fi
+        done
+      done
+      current=$(cfg_get BUNKER_APPS)
+      while true; do
+        echo ""
+        echo " Bunker apps - enter numbers to toggle, 0 to go back:"
+        i=0
+        for pkg in $CANDIDATES; do
+          i=$((i+1))
+          case " $current " in *" $pkg "*) st=IN ;; *) st="--" ;; esac
+          printf "  %2d) [%s] %s\n" "$i" "$st" "$pkg"
+        done
+        printf " Toggle: "
+        read -r nums || return 0
+        [ "$nums" = "0" ] && break
+        for n in $nums; do
+          i=0
+          for pkg in $CANDIDATES; do
+            i=$((i+1))
+            if [ "$n" = "$i" ]; then
+              case " $current " in
+                *" $pkg "*) current=$(echo $current | tr ' ' '\n' | grep -vx "$pkg" | tr '\n' ' ') ;;
+                *) current="$current $pkg" ;;
+              esac
+            fi
+          done
+        done
+        current=$(echo $current)
+      done
+      cfg_set BUNKER_APPS "$current"
+      echo " Bunker apps saved: $current"
+      ;;
+    *)
+      cfg_set SCOPE all
+      echo " Scope: all apps."
+      ;;
+  esac
+}
 
 case "$1" in
   status)
-    echo "--- config ($BASE/config) ---"
-    cat "$BASE/config" 2>/dev/null
-    echo "--- states ---"
-    echo "camera: $(cat "$BASE/state.camera" 2>/dev/null)"
-    echo "mic:    $(cat "$BASE/state.mic" 2>/dev/null)"
+    echo "--- config ($CONFIG) ---"
+    cat "$CONFIG" 2>/dev/null
+    echo "--- layer states ---"
+    for s in camera mic location; do
+      [ -f "$BASE/state.$s" ] && echo "$s: $(cat "$BASE/state.$s")"
+    done
     echo "--- daemon ---"
     if [ -f "$BASE/daemon.pid" ] && kill -0 "$(cat "$BASE/daemon.pid")" 2>/dev/null; then
       echo "running (pid $(cat "$BASE/daemon.pid"))"
     else
       echo "not running"
     fi
-    echo "--- apps currently holding camera/mic ---"
-    dumpsys package packages 2>/dev/null | awk '
-      /^  Package \[/ { line=$0; sub(/.*Package \[/, "", line); sub(/\].*/, "", line); pkg=line }
-      /android\.permission\.CAMERA: granted=true/ { print pkg, "CAMERA" }
-      /android\.permission\.RECORD_AUDIO: granted=true/ { print pkg, "RECORD_AUDIO" }
-    '
     echo "--- last log lines ---"
     tail -n 15 "$BASE/root2privacy.log" 2>/dev/null
     ;;
   now)
     touch "$BASE/revoke-now"
-    echo "Sweep requested: all non-foreground apps lose camera/mic on the next cycle."
+    echo "Sweep requested: protected apps that are not in use lose their grants on the next cycle."
+    ;;
+  setup)
+    setup_main
     ;;
   *)
-    echo "Usage: root2privacy status | now"
+    echo "Usage: root2privacy status | now | setup"
     ;;
 esac

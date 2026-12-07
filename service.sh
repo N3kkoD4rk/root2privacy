@@ -1,16 +1,17 @@
 #!/system/bin/sh
-# Root2Privacy daemon - three layers for the camera, two for the mic.
-#   Layer 1 (app):    camera/mic runtime permissions revoked by default.
-#   Layer 2 (system): Android sensor-privacy toggles (camera/mic access).
-#   Layer 3 (kernel): SELinux deny on the camera HAL (camera only - a deny
-#                     on the audio HAL could cut call audio, so the mic
-#                     relies on layers 1+2, which apps cannot bypass).
-# A layer opens only while an app that declares the sensor is in the
-# foreground (or within TIMEOUT seconds after leaving it) and closes
-# again automatically. Grants follow the same lifecycle.
-# Universal build: works on KernelSU (ksud sepolicy) and Magisk
-# (magiskpolicy), and discovers the vendor camera-provider service
-# instead of assuming a Samsung name.
+# Root2Privacy daemon v2 - "the Bunker".
+#
+# Chosen protections stay BLOCKED by default and open only while you are
+# using an app that needs them; TIMEOUT seconds after you leave the app,
+# everything closes again. Layers, per protection:
+#   Camera:     permission + sensor-privacy + SELinux deny on the camera HAL
+#   Microphone: permission + sensor-privacy (no kernel deny on purpose:
+#               the audio HAL path is shared with voice-call audio)
+#   Location:   permission + the system location toggle
+#   Network:    per-app firewall rules (iptables owner match, all traffic)
+#   Everything else (sensors, notifications, storage, contacts, calendar,
+#   SMS, phone, Bluetooth): runtime permissions on the same lifecycle.
+# Scope: every app (minus exclusions), or only the apps in BUNKER_APPS.
 
 MODDIR=${0%/*}
 BASE=/data/adb/root2privacy
@@ -21,11 +22,44 @@ STATE="$BASE/lastfg"
 LOGF="$BASE/root2privacy.log"
 PIDF="$BASE/daemon.pid"
 
+# defaults (also used for keys missing from older configs)
+TIMEOUT=300
+POLL=15
+EXCLUDE=
+BLOCK_CAMERA=1
+BLOCK_MIC=1
+BLOCK_LOCATION=0
+BLOCK_SENSORS=0
+BLOCK_NOTIFICATIONS=0
+BLOCK_STORAGE=0
+BLOCK_CONTACTS=0
+BLOCK_CALENDAR=0
+BLOCK_SMS=0
+BLOCK_PHONE=0
+BLOCK_BLUETOOTH=0
+BLOCK_NETWORK=0
+SCOPE=all
+BUNKER_APPS=
+
 if [ ! -f "$CONFIG" ]; then
   cat > "$CONFIG" <<'EOF'
 TIMEOUT=300
 POLL=15
 EXCLUDE=
+BLOCK_CAMERA=1
+BLOCK_MIC=1
+BLOCK_LOCATION=0
+BLOCK_SENSORS=0
+BLOCK_NOTIFICATIONS=0
+BLOCK_STORAGE=0
+BLOCK_CONTACTS=0
+BLOCK_CALENDAR=0
+BLOCK_SMS=0
+BLOCK_PHONE=0
+BLOCK_BLUETOOTH=0
+BLOCK_NETWORK=0
+SCOPE=all
+BUNKER_APPS=
 EOF
 fi
 . "$CONFIG"
@@ -45,7 +79,24 @@ while [ "$(getprop sys.boot_completed)" != "1" ] && [ $i -lt 60 ]; do
   sleep 5; i=$((i+1))
 done
 
-PERMS="android.permission.CAMERA android.permission.RECORD_AUDIO"
+# ---- protected permission set, built from the enabled categories ----
+PROTECTED_PERMS=""
+ENABLED=""
+add_perms() { for p in "$@"; do PROTECTED_PERMS="$PROTECTED_PERMS $p"; done; }
+if [ "$BLOCK_CAMERA" = "1" ]; then ENABLED="$ENABLED camera"; add_perms android.permission.CAMERA; fi
+if [ "$BLOCK_MIC" = "1" ]; then ENABLED="$ENABLED mic"; add_perms android.permission.RECORD_AUDIO; fi
+if [ "$BLOCK_LOCATION" = "1" ]; then ENABLED="$ENABLED location"; add_perms android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.ACCESS_BACKGROUND_LOCATION; fi
+if [ "$BLOCK_SENSORS" = "1" ]; then ENABLED="$ENABLED sensors"; add_perms android.permission.BODY_SENSORS android.permission.BODY_SENSORS_BACKGROUND; fi
+if [ "$BLOCK_NOTIFICATIONS" = "1" ]; then ENABLED="$ENABLED notifications"; add_perms android.permission.POST_NOTIFICATIONS; fi
+if [ "$BLOCK_STORAGE" = "1" ]; then ENABLED="$ENABLED storage"; add_perms android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO android.permission.READ_EXTERNAL_STORAGE; fi
+if [ "$BLOCK_CONTACTS" = "1" ]; then ENABLED="$ENABLED contacts"; add_perms android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS android.permission.GET_ACCOUNTS; fi
+if [ "$BLOCK_CALENDAR" = "1" ]; then ENABLED="$ENABLED calendar"; add_perms android.permission.READ_CALENDAR android.permission.WRITE_CALENDAR; fi
+if [ "$BLOCK_SMS" = "1" ]; then ENABLED="$ENABLED sms"; add_perms android.permission.READ_SMS android.permission.SEND_SMS android.permission.RECEIVE_SMS; fi
+if [ "$BLOCK_PHONE" = "1" ]; then ENABLED="$ENABLED phone"; add_perms android.permission.READ_PHONE_STATE android.permission.READ_PHONE_NUMBERS android.permission.CALL_PHONE android.permission.READ_CALL_LOG; fi
+if [ "$BLOCK_BLUETOOTH" = "1" ]; then ENABLED="$ENABLED bluetooth"; add_perms android.permission.BLUETOOTH_CONNECT android.permission.BLUETOOTH_SCAN android.permission.BLUETOOTH_ADVERTISE; fi
+if [ "$BLOCK_NETWORK" = "1" ]; then ENABLED="$ENABLED network"; fi
+PROTECTED_PERMS=$(echo $PROTECTED_PERMS)
+
 CAMPERMS="{ getattr ioctl lock map open read write append }"
 
 # --- SELinux live patch: KernelSU or Magisk, whichever is present ---
@@ -69,7 +120,7 @@ restart_cam_provider() {
 }
 
 DIALER=$(cmd telecom get-default-dialer 2>/dev/null | tr -d '\r\n ')
-HARD_EXCLUDE="com.android.incallui com.android.systemui $DIALER"
+HARD_EXCLUDE="com.android.incallui com.android.systemui com.google.android.permissioncontroller me.weishu.kernelsu com.topjohnwu.magisk $DIALER"
 
 is_excluded() {
   case " $HARD_EXCLUDE $EXCLUDE " in
@@ -78,13 +129,26 @@ is_excluded() {
   return 1
 }
 
+in_scope() {
+  is_excluded "$1" && return 1
+  if [ "$SCOPE" = "list" ]; then
+    case " $BUNKER_APPS " in
+      *" $1 "*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+
 granted_list() {
-  dumpsys package packages 2>/dev/null | awk '
+  dumpsys package packages 2>/dev/null | awk -v perms="$PROTECTED_PERMS" '
     /^  Package \[/ {
       line=$0; sub(/.*Package \[/, "", line); sub(/\].*/, "", line); pkg=line
     }
-    /android\.permission\.CAMERA: granted=true/ { print pkg, "android.permission.CAMERA" }
-    /android\.permission\.RECORD_AUDIO: granted=true/ { print pkg, "android.permission.RECORD_AUDIO" }
+    /: granted=true/ {
+      line=$0; sub(/: granted=true.*/, "", line); gsub(/^[ \t]+/, "", line)
+      if (index(" " perms " ", " " line " ") > 0) print pkg, line
+    }
   '
 }
 
@@ -92,12 +156,13 @@ declares() { # pkg perm - true if the app declares the permission at all
   dumpsys package "$1" 2>/dev/null | grep -q "$2"
 }
 
-revoke_pkg() {
-  for p in $PERMS; do
-    pm revoke "$1" "$p" >/dev/null 2>&1
-    pm clear-permission-flags "$1" "$p" user-set user-fixed >/dev/null 2>&1
+revoke_held() { # pkg, then the perms it actually holds
+  pkg=$1; shift
+  for p in "$@"; do
+    pm revoke "$pkg" "$p" >/dev/null 2>&1
+    pm clear-permission-flags "$pkg" "$p" user-set user-fixed >/dev/null 2>&1
   done
-  log "REVOKED $1"
+  log "REVOKED $pkg ($*)"
 }
 
 get_fg() {
@@ -124,15 +189,23 @@ in_call() {
   dumpsys telecom 2>/dev/null | grep -qE 'mIsInCall=true|isInCall=true|InCall.*true'
 }
 
+app_in_use() { # pkg now - foreground, or left it less than TIMEOUT ago
+  [ "$1" = "$FG_NOW" ] && return 0
+  last=$(fg_time "$1")
+  [ -z "$last" ] && last=0
+  [ $((NOW - last)) -lt "$TIMEOUT" ]
+}
+
 cam_state() { cat "$BASE/state.camera" 2>/dev/null; }
 mic_state() { cat "$BASE/state.mic" 2>/dev/null; }
+loc_state() { cat "$BASE/state.location" 2>/dev/null; }
 
 block_camera() {
   cmd sensor_privacy enable 0 camera >/dev/null 2>&1
   sepol_patch "deny hal_camera_default video_device chr_file $CAMPERMS"
   restart_cam_provider
   echo blocked > "$BASE/state.camera"
-  log "CAMERA BLOCKED (system + kernel)"
+  log "CAMERA BLOCKED (permission + system + kernel)"
 }
 
 open_camera() {
@@ -146,7 +219,7 @@ open_camera() {
 block_mic() {
   cmd sensor_privacy enable 0 microphone >/dev/null 2>&1
   echo blocked > "$BASE/state.mic"
-  log "MIC BLOCKED (system)"
+  log "MIC BLOCKED (permission + system)"
 }
 
 open_mic() {
@@ -155,19 +228,73 @@ open_mic() {
   log "MIC OPEN (fg app needs it)"
 }
 
+block_location() {
+  cmd location set-location-enabled false >/dev/null 2>&1 || settings put secure location_mode 0 >/dev/null 2>&1
+  echo blocked > "$BASE/state.location"
+  log "LOCATION BLOCKED (permission + system toggle)"
+}
+
+open_location() {
+  cmd location set-location-enabled true >/dev/null 2>&1 || settings put secure location_mode 3 >/dev/null 2>&1
+  echo open > "$BASE/state.location"
+  log "LOCATION OPEN (fg app needs it)"
+}
+
+# ---- per-app network firewall (iptables owner match) ----
+NETSTATE="$BASE/netblocked"
+touch "$NETSTATE"
+uid_of() { stat -c %u "/data/data/$1" 2>/dev/null; }
+net_apply() {
+  iptables -C OUTPUT -m owner --uid-owner "$1" -j DROP 2>/dev/null || \
+    iptables -I OUTPUT -m owner --uid-owner "$1" -j DROP 2>/dev/null
+  ip6tables -C OUTPUT -m owner --uid-owner "$1" -j DROP 2>/dev/null || \
+    ip6tables -I OUTPUT -m owner --uid-owner "$1" -j DROP 2>/dev/null
+}
+net_lift() {
+  iptables -D OUTPUT -m owner --uid-owner "$1" -j DROP 2>/dev/null
+  ip6tables -D OUTPUT -m owner --uid-owner "$1" -j DROP 2>/dev/null
+}
+net_reconcile() {
+  desired=""
+  for d in /data/data/*; do
+    pkg=${d##*/}
+    case "$pkg" in *.*) ;; *) continue ;; esac
+    in_scope "$pkg" || continue
+    uid=$(uid_of "$pkg")
+    [ -z "$uid" ] && continue
+    [ "$uid" -lt 10000 ] 2>/dev/null && continue
+    if app_in_use "$pkg"; then
+      grep -qx "$uid" "$NETSTATE" && { net_lift "$uid"; log "NET OPEN $pkg (uid $uid)"; }
+    else
+      desired="$desired $uid"
+      grep -qx "$uid" "$NETSTATE" || { net_apply "$uid"; log "NET BLOCKED $pkg (uid $uid)"; }
+    fi
+  done
+  # lift rules whose app vanished from the desired set and is not in use
+  for uid in $(cat "$NETSTATE"); do
+    case " $desired " in *" $uid "*) ;; *) net_lift "$uid" ;; esac
+  done
+  echo $desired | tr ' ' '\n' | grep -v '^$' > "$NETSTATE.tmp" 2>/dev/null
+  mv "$NETSTATE.tmp" "$NETSTATE"
+}
+
 # ---- initial state: everything blocked, every grant revoked ----
-granted_list | cut -d' ' -f1 | sort -u | while read -r pkg; do
+LIST=$(granted_list)
+echo "$LIST" | cut -d' ' -f1 | sort -u | while read -r pkg; do
   [ -n "$pkg" ] || continue
-  is_excluded "$pkg" || revoke_pkg "$pkg"
+  in_scope "$pkg" || continue
+  held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}')
+  [ -n "$held" ] && revoke_held "$pkg" $held
 done
-block_camera
-block_mic
-log "STARTED v1 timeout=${TIMEOUT}s poll=${POLL}s dialer=$DIALER"
+[ "$BLOCK_CAMERA" = "1" ] && block_camera
+[ "$BLOCK_MIC" = "1" ] && block_mic
+[ "$BLOCK_LOCATION" = "1" ] && block_location
+log "STARTED v2 timeout=${TIMEOUT}s poll=${POLL}s scope=$SCOPE enabled:${ENABLED:-none} dialer=$DIALER"
 
 while true; do
-  now=$(date +%s)
-  fg=$(get_fg)
-  [ -n "$fg" ] && set_fg_time "$fg" "$now"
+  NOW=$(date +%s)
+  FG_NOW=$(get_fg)
+  [ -n "$FG_NOW" ] && set_fg_time "$FG_NOW" "$NOW"
 
   LIST=$(granted_list)
 
@@ -175,55 +302,62 @@ while true; do
     rm -f "$BASE/revoke-now"
     echo "$LIST" | cut -d' ' -f1 | sort -u | while read -r pkg; do
       [ -n "$pkg" ] || continue
-      [ "$pkg" = "$fg" ] && continue
-      is_excluded "$pkg" || revoke_pkg "$pkg"
+      [ "$pkg" = "$FG_NOW" ] && continue
+      in_scope "$pkg" || continue
+      held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}')
+      [ -n "$held" ] && revoke_held "$pkg" $held
     done
     log "MANUAL SWEEP DONE"
     LIST=$(granted_list)
   fi
 
-  # layer 1: revoke grants whose app left the foreground TIMEOUT ago
+  # layer 1: revoke grants of in-scope apps that are not in use
   echo "$LIST" | cut -d' ' -f1 | sort -u | while read -r pkg; do
     [ -n "$pkg" ] || continue
-    [ "$pkg" = "$fg" ] && continue
-    is_excluded "$pkg" && continue
-    last=$(fg_time "$pkg")
-    [ -z "$last" ] && last=0
-    if [ $((now - last)) -ge "$TIMEOUT" ]; then
-      revoke_pkg "$pkg"
+    in_scope "$pkg" || continue
+    if ! app_in_use "$pkg"; then
+      held=$(echo "$LIST" | awk -v k="$pkg" '$1==k {print $2}')
+      [ -n "$held" ] && revoke_held "$pkg" $held
     fi
   done
 
-  # who is using each sensor right now (or within the grace window)
-  using_cam=0
-  using_mic=0
-  if [ -n "$fg" ]; then
-    declares "$fg" "android.permission.CAMERA" && using_cam=1
-    declares "$fg" "android.permission.RECORD_AUDIO" && using_mic=1
+  # who is using each hard layer right now
+  using_cam=0; using_mic=0; using_loc=0
+  if [ -n "$FG_NOW" ] && in_scope "$FG_NOW"; then
+    declares "$FG_NOW" "android.permission.CAMERA" && using_cam=1
+    declares "$FG_NOW" "android.permission.RECORD_AUDIO" && using_mic=1
+    declares "$FG_NOW" "android.permission.ACCESS_FINE_LOCATION" && using_loc=1
   fi
-  if in_call; then using_mic=1; fi
-  for pair in cam:android.permission.CAMERA mic:android.permission.RECORD_AUDIO; do
-    sensor=${pair%%:*}
-    perm=${pair##*:}
-    echo "$LIST" | awk -v p="$perm" '$2==p {print $1}' | while read -r pkg; do
-      [ -n "$pkg" ] || continue
-      last=$(fg_time "$pkg")
-      [ -z "$last" ] && last=0
-      if [ "$pkg" = "$fg" ] || [ $((now - last)) -lt "$TIMEOUT" ]; then
-        echo 1 > "$BASE/using.$sensor"
-      fi
-    done
-    if [ -f "$BASE/using.$sensor" ]; then
-      rm -f "$BASE/using.$sensor"
-      if [ "$sensor" = "cam" ]; then using_cam=1; else using_mic=1; fi
+  [ "$BLOCK_MIC" = "1" ] && in_call && using_mic=1
+  echo "$LIST" | while read -r pkg perm; do
+    [ -n "$pkg" ] || continue
+    in_scope "$pkg" || continue
+    if app_in_use "$pkg"; then
+      case "$perm" in
+        android.permission.CAMERA) echo 1 > "$BASE/using.cam" ;;
+        android.permission.RECORD_AUDIO) echo 1 > "$BASE/using.mic" ;;
+        android.permission.ACCESS_FINE_LOCATION|android.permission.ACCESS_COARSE_LOCATION) echo 1 > "$BASE/using.loc" ;;
+      esac
     fi
   done
+  [ -f "$BASE/using.cam" ] && { rm -f "$BASE/using.cam"; using_cam=1; }
+  [ -f "$BASE/using.mic" ] && { rm -f "$BASE/using.mic"; using_mic=1; }
+  [ -f "$BASE/using.loc" ] && { rm -f "$BASE/using.loc"; using_loc=1; }
 
-  # layers 2+3 transitions
-  if [ $using_cam -eq 1 ] && [ "$(cam_state)" != "open" ]; then open_camera; fi
-  if [ $using_cam -eq 0 ] && [ "$(cam_state)" != "blocked" ]; then block_camera; fi
-  if [ $using_mic -eq 1 ] && [ "$(mic_state)" != "open" ]; then open_mic; fi
-  if [ $using_mic -eq 0 ] && [ "$(mic_state)" != "blocked" ]; then block_mic; fi
+  # hard-layer transitions
+  if [ "$BLOCK_CAMERA" = "1" ]; then
+    if [ $using_cam -eq 1 ] && [ "$(cam_state)" != "open" ]; then open_camera; fi
+    if [ $using_cam -eq 0 ] && [ "$(cam_state)" != "blocked" ]; then block_camera; fi
+  fi
+  if [ "$BLOCK_MIC" = "1" ]; then
+    if [ $using_mic -eq 1 ] && [ "$(mic_state)" != "open" ]; then open_mic; fi
+    if [ $using_mic -eq 0 ] && [ "$(mic_state)" != "blocked" ]; then block_mic; fi
+  fi
+  if [ "$BLOCK_LOCATION" = "1" ]; then
+    if [ $using_loc -eq 1 ] && [ "$(loc_state)" != "open" ]; then open_location; fi
+    if [ $using_loc -eq 0 ] && [ "$(loc_state)" != "blocked" ]; then block_location; fi
+  fi
+  if [ "$BLOCK_NETWORK" = "1" ]; then net_reconcile; fi
 
   sleep "$POLL"
 done
